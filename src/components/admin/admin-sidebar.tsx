@@ -4,7 +4,9 @@ import {
   Inbox,
   LayoutDashboard,
   NotebookPen,
+  Plane,
   Plus,
+  Radio,
   SquarePen,
 } from 'lucide-react'
 
@@ -29,6 +31,19 @@ import { getNavItem } from '@/lib/navigation'
 import { site } from '@/lib/site'
 
 const adminRoute = getRouteApi('/admin')
+
+const raspiLinks = [
+  {
+    title: '飛行機の地図（dump1090）',
+    href: 'https://adsb.mosunset.com/dump1090/',
+    icon: Plane,
+  },
+  {
+    title: 'Flightradar24 の状態',
+    href: 'https://fr24.mosunset.com/',
+    icon: Radio,
+  },
+]
 
 export function AdminSidebar() {
   const matchRoute = useMatchRoute()
@@ -184,6 +199,25 @@ export function AdminSidebar() {
                   </SidebarMenuItem>
                 )
               })}
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
+
+        {/* 家のラズパイ。Cloudflare Tunnel で出し、Cloudflare Access で持ち主だけに絞ってある（設定は raspi リポジトリ） */}
+        <SidebarGroup>
+          <SidebarGroupLabel>ラズパイ</SidebarGroupLabel>
+          <SidebarGroupContent>
+            <SidebarMenu>
+              {raspiLinks.map(({ title, href, icon: Icon }) => (
+                <SidebarMenuItem key={href}>
+                  <SidebarMenuButton asChild tooltip={title}>
+                    <a href={href} target="_blank" rel="noreferrer">
+                      <Icon />
+                      <span>{title}</span>
+                    </a>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              ))}
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
