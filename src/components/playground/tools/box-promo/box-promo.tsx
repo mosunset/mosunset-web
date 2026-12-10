@@ -41,6 +41,9 @@ type Photo = {
   focal35: number | null
 }
 
+/** まとめて開いたとき、写真ごとに残す角と実寸（mm の入力欄の文字のまま） */
+type Saved = { size: [number, number]; corners: Corners; mm: string[] }
+
 /** 角の名前（画面に出す短い名前と、読み上げ用の名前） */
 const cornerLabels: Record<CornerKey, { short: string; long: string }> = {
   FTL: { short: '1', long: '正面の左上' },
@@ -208,9 +211,32 @@ export function BoxPromo() {
   const [busy, setBusy] = useState<'open' | 'snap' | 'export' | null>(null)
   const [preview, setPreview] = useState<string | null>(null)
   const previewTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // まとめて開いた写真と、写真ごとに置いた角・実寸（キーはファイル名）
+  const [queue, setQueue] = useState<File[]>([])
+  const [index, setIndex] = useState(0)
+  const [saved, setSaved] = useState<Record<string, Saved>>({})
 
-  const openFile = async (file: File | undefined) => {
-    if (!file || !file.type.startsWith('image/')) return
+  /** 今の写真の角と実寸を、保存済みに足したもの */
+  const withCurrent = () =>
+    photo && corners
+      ? {
+          ...saved,
+          [photo.name]: {
+            size: [photo.width, photo.height] as [number, number],
+            corners,
+            mm: [mmW, mmD, mmH],
+          },
+        }
+      : saved
+
+  const show = async (
+    files: File[],
+    i: number,
+    all: Record<string, Saved>,
+    prev?: Corners,
+  ) => {
+    const file = files[i]
+    if (!file) return
     setBusy('open')
     try {
       const p = await loadPhoto(file)
@@ -218,13 +244,34 @@ export function BoxPromo() {
         if (old) URL.revokeObjectURL(old.url)
         return p
       })
-      setCorners(defaultCorners(p.width, p.height))
+      const s = all[p.name]
+      // まだ角を置いていない写真は、前の写真の角から始める（同じ置き方で撮った箱が続くので）
+      setCorners(s?.corners ?? prev ?? defaultCorners(p.width, p.height))
+      setMmW(s?.mm[0] ?? '')
+      setMmD(s?.mm[1] ?? '')
+      setMmH(s?.mm[2] ?? '')
       setUndo(null)
+      setIndex(i)
     } catch {
       toast.error('画像を開けませんでした')
     } finally {
       setBusy(null)
     }
+  }
+
+  const openFiles = (files: File[]) => {
+    const images = files.filter((f) => f.type.startsWith('image/'))
+    if (!images.length) return
+    setQueue(images)
+    setSaved({})
+    show(images, 0, {})
+  }
+
+  /** 前・次の写真へ（今の写真の角は残しておく） */
+  const go = (i: number) => {
+    const all = withCurrent()
+    setSaved(all)
+    show(queue, i, all, corners ?? undefined)
   }
 
   // 画像の貼り付け（Ctrl+V）でも開く
@@ -237,7 +284,7 @@ export function BoxPromo() {
       )
       if (file) {
         e.preventDefault()
-        openFile(file)
+        openFiles([file])
       }
     }
     window.addEventListener('paste', onPaste)
@@ -355,6 +402,27 @@ export function BoxPromo() {
       toast.error('コピーできませんでした')
     }
   }
+  /** 開いた写真すべての角を、ファイル名をキーにした JSON で（1 行に 1 枚） */
+  const copyAll = async () => {
+    const all = withCurrent()
+    setSaved(all)
+    const lines = Object.entries(all).map(([name, s]) => {
+      const mm = s.mm.map((v) => Number.parseFloat(v))
+      const v = {
+        size: s.size,
+        ...JSON.parse(cornersToJson(s.corners)),
+        ...(mm.every((n) => Number.isFinite(n) && n > 0) ? { mm } : {}),
+      }
+      return `${JSON.stringify(name)}:${JSON.stringify(v)}`
+    })
+    try {
+      await navigator.clipboard.writeText(`{\n${lines.join(',\n')}\n}`)
+      toast.success(`${lines.length} 枚分の座標をコピーしました`)
+    } catch {
+      toast.error('コピーできませんでした')
+    }
+  }
+
   const pasteCorners = async () => {
     try {
       const c = parseCorners(await navigator.clipboard.readText())
@@ -368,9 +436,9 @@ export function BoxPromo() {
 
   return (
     <div className="space-y-6">
-      <DropZone onFiles={(files) => openFile(files[0])}>
+      <DropZone onFiles={openFiles}>
         <div className="flex flex-wrap items-center gap-2">
-          <FileButton accept="image/*" onFiles={(f) => openFile(f[0])}>
+          <FileButton accept="image/*" multiple onFiles={openFiles}>
             <ImagePlus />
             写真を選ぶ
           </FileButton>
@@ -378,11 +446,54 @@ export function BoxPromo() {
             <Loader2 className="size-4 animate-spin text-muted-foreground" />
           )}
           <p className="text-sm text-muted-foreground">
-            箱の正面・上・右の側面が写った写真。ドロップ・Ctrl+V
+            箱の正面・上・右の側面が写った写真。何枚でもまとめて選べます。ドロップ・Ctrl+V
             でも開けます。画像はサーバーに送りません。
           </p>
         </div>
       </DropZone>
+
+      {queue.length > 1 && photo && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border p-3">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={busy !== null || index === 0}
+            onClick={() => go(index - 1)}
+          >
+            前へ
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            disabled={busy !== null || index === queue.length - 1}
+            onClick={() => go(index + 1)}
+          >
+            次へ
+          </Button>
+          <span className="text-sm tabular-nums">
+            {index + 1} / {queue.length}・{photo.name}
+            <span className="text-muted-foreground">
+              （開いた写真 {Object.keys(withCurrent()).length} 枚）
+            </span>
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="ml-auto"
+            onClick={copyAll}
+          >
+            <ClipboardCopy />
+            全部の座標をコピー
+          </Button>
+          <HelpTip>
+            「次へ」で移っても、置いた角と実寸は写真ごとに残ります。「全部の座標をコピー」は、ファイル名（拡張子なし）をキーに、写真の大きさ
+            size・7 つの角・実寸 mm（入れたときだけ）を 1 行に 1 枚ずつ並べた
+            JSON です。
+          </HelpTip>
+        </div>
+      )}
 
       {photo && corners ? (
         <div className="grid gap-6 lg:grid-cols-2">
@@ -923,10 +1034,12 @@ function DropZone({
 
 function FileButton({
   accept,
+  multiple,
   onFiles,
   children,
 }: {
   accept?: string
+  multiple?: boolean
   onFiles: (files: File[]) => void
   children: React.ReactNode
 }) {
@@ -937,6 +1050,7 @@ function FileButton({
         <input
           type="file"
           accept={accept}
+          multiple={multiple}
           className="hidden"
           onChange={(e) => {
             onFiles([...(e.target.files ?? [])])
